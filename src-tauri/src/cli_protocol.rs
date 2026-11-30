@@ -410,6 +410,11 @@ pub fn exit_code(response: &Response) -> u8 {
 }
 
 pub fn default_discovery_path() -> Option<std::path::PathBuf> {
+    // Portable mode: the CLI executable sits beside the desktop binary and
+    // talks to the host profile inside the same portable tree.
+    if let Some(data_root) = crate::portable::data_root() {
+        return Some(data_root.join("cli").join("connection.json"));
+    }
     #[cfg(target_os = "windows")]
     let root = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
     #[cfg(target_os = "macos")]

@@ -55,6 +55,8 @@ pub(crate) fn password_webview_data_directory(
         std::env::var_os("VERSADOWN_TEST_DATA_DIR")
             .map(PathBuf::from)
             .ok_or(QuarkError::Storage)?
+    } else if let Some(data_root) = crate::portable::data_root() {
+        data_root
     } else {
         app.path().app_data_dir().map_err(|_| QuarkError::Storage)?
     };
@@ -263,6 +265,8 @@ pub(crate) fn authorization_profile_directory(
         std::env::var_os("VERSADOWN_TEST_DATA_DIR")
             .map(PathBuf::from)
             .ok_or(CloudError::Storage)?
+    } else if let Some(data_root) = crate::portable::data_root() {
+        data_root
     } else {
         app.path().app_data_dir().map_err(|_| CloudError::Storage)?
     };

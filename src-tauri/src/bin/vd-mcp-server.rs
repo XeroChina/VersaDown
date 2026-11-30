@@ -7,6 +7,8 @@ mod cli_cloud_protocol;
 mod agent_interaction_protocol;
 #[path = "../cli_client.rs"]
 mod cli_client;
+#[path = "../portable.rs"]
+mod portable;
 
 use cli_client::LocalClient;
 use agent_interaction_protocol::{InteractionRequest, InteractionInput, InteractionDto, valid_interaction_id};

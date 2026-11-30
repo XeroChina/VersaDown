@@ -1,0 +1,13 @@
+[package]
+name = "versadown-launcher"
+version = "0.4.0"
+edition = "2021"
+description = "Portable root launcher that starts Program\\VersaDown.exe"
+
+[[bin]]
+name = "versadown-launcher"
+path = "src/main.rs"
+
+[profile.release]
+strip = "symbols"
+panic = "abort"

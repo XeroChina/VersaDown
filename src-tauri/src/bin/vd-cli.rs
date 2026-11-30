@@ -9,6 +9,8 @@ mod agent_interaction_protocol;
 mod cli_client;
 #[path = "../cli_setup.rs"]
 mod cli_setup;
+#[path = "../portable.rs"]
+mod portable;
 
 use cli_protocol::{BatchItemInput, Request, ResourceConfirmInput, ResourcePrepareInput, Response, PROTOCOL_VERSION};
 use cli_client::LocalClient;

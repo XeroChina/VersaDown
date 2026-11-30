@@ -50,6 +50,7 @@ mod native_smoke;
 mod output_path;
 mod parser;
 mod policy;
+mod portable;
 mod privacy;
 mod processing;
 mod store;
@@ -284,6 +285,13 @@ pub fn run() -> i32 {
         &mut context.config_mut().app.windows,
         startup_options.agent_host,
     );
+    // In portable mode every WebView (main and launcher) keeps its profile
+    // inside the portable tree so the root folder stays self-contained.
+    if let Some(data_root) = crate::portable::data_root() {
+        for window in context.config_mut().app.windows.iter_mut() {
+            window.data_directory = Some(data_root.join("webview").join(&window.label));
+        }
+    }
     let startup_exit = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
         startup_error::failure_exit_code(startup_options.agent_host, startup_error::FailureKind::Other),
     ));
@@ -477,10 +485,14 @@ pub fn run() -> i32 {
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    std::env::var_os("USERPROFILE")
-                        .map(std::path::PathBuf::from)
-                        .map(|path| path.join("Downloads"))
-                        .unwrap_or_else(|| data_dir.join("downloads"))
+                    if let Some(data_root) = crate::portable::data_root() {
+                        data_root.join("downloads")
+                    } else {
+                        std::env::var_os("USERPROFILE")
+                            .map(std::path::PathBuf::from)
+                            .map(|path| path.join("Downloads"))
+                            .unwrap_or_else(|| data_dir.join("downloads"))
+                    }
                 }
             };
             #[cfg(target_os = "macos")]

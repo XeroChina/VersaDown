@@ -1,0 +1,64 @@
+name: Windows portable build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows · x86_64 portable
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            portable-launcher -> target
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Set up MSYS2 toolchain for the FFmpeg build
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make mingw-w64-ucrt-x86_64-gcc
+      - name: Prepare bundled video tools
+        run: node scripts/prepare-video-tools.mjs
+      - name: Build portable root launcher
+        run: cargo build --release --manifest-path portable-launcher/Cargo.toml
+      - name: Build release executables
+        run: scripts/build-windows.ps1 -Mode Release
+      - name: Pack portable layout
+        run: |
+          scripts/pack-portable.ps1 `
+            -TargetReleaseDir .tools/release-target/release `
+            -LauncherExe portable-launcher/target/release/versadown-launcher.exe
+      - name: Upload portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64-portable
+          path: |
+            artifacts/portable/*.zip
+            artifacts/portable/*.sha256
+          if-no-files-found: error

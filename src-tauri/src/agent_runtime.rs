@@ -94,6 +94,12 @@ fn profile_directory(
     test_directory: Option<PathBuf>,
     discovery: Option<PathBuf>,
 ) -> std::io::Result<PathBuf> {
+    if !background_ui_test {
+        // A portable marker overrides the roaming profile entirely.
+        if let Some(data_root) = crate::portable::data_root() {
+            return Ok(data_root);
+        }
+    }
     let directory = if background_ui_test {
         test_directory
     } else {
