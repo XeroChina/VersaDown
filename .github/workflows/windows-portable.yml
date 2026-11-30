@@ -13,10 +13,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  windows-ffmpeg:
+    name: Build Windows FFmpeg (cross-compile)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Cache the Windows FFmpeg binary
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/binaries/video-windows/ffmpeg.exe
+          key: win64-ffmpeg-jammy-mingw-${{ hashFiles('scripts/prepare-video-ffmpeg.mjs', 'scripts/video-tool-sources.mjs') }}
+      - name: Verify cached FFmpeg or compile the pinned source
+        run: |
+          exe=src-tauri/binaries/video-windows/ffmpeg.exe
+          if [[ -s "$exe" ]]; then
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 make xz-utils
+          node scripts/prepare-video-ffmpeg.mjs --cross-windows-x64
+      - name: Record verified PE for the portable Windows job
+        id: verify
+        run: |
+          exe=src-tauri/binaries/video-windows/ffmpeg.exe
+          file "$exe" | grep -E 'PE32\+.*x86-64'
+          echo "sha256=$(sha256sum "$exe" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-ffmpeg-build-input
+          path: src-tauri/binaries/video-windows/ffmpeg.exe
+          if-no-files-found: error
+          retention-days: 2
+
+  portable:
     name: Windows · x86_64 portable
+    needs: windows-ffmpeg
     runs-on: windows-2022
-    timeout-minutes: 120
+    timeout-minutes: 150
     defaults:
       run:
         shell: pwsh
@@ -33,17 +72,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            src-tauri -> target
-            portable-launcher -> target
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Set up MSYS2 toolchain for the FFmpeg build
-        uses: msys2/setup-msys2@v2
+            src-tauri -> .tools/release-target
+            portable-launcher -> portable-launcher/target
+      - name: Check release tag version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $packageVersion = node -p "require('./src-tauri/tauri.conf.json').version"
+          if ($env:GITHUB_REF_NAME -ne "v$packageVersion") {
+            throw "Tag $env:GITHUB_REF_NAME does not match application version $packageVersion."
+          }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
         with:
-          msystem: UCRT64
-          update: false
-          install: make mingw-w64-ucrt-x86_64-gcc
-      - name: Prepare bundled video tools
+          name: windows-ffmpeg-build-input
+          path: src-tauri/binaries/video-windows
+      - name: Prepare remaining bundled video tools
+        env:
+          VD_WINDOWS_FFMPEG_SHA256: ${{ needs.windows-ffmpeg.outputs.sha256 }}
         run: node scripts/prepare-video-tools.mjs
       - name: Build portable root launcher
         run: cargo build --release --manifest-path portable-launcher/Cargo.toml
