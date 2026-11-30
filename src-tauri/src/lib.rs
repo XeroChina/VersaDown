@@ -277,6 +277,9 @@ pub fn run() -> i32 {
     if let Err(exit_code) = agent_runtime::check_agent_startup(&startup_options) {
         return exit_code;
     }
+    // WebView2 resolves its user data folder when the first environment is
+    // created, so the override must be in place before the app is built.
+    crate::portable::apply_webview_env();
     let mut context = tauri::generate_context!();
     let instance_identifier =
         startup_options.single_instance_identifier(&context.config().identifier);
@@ -285,13 +288,6 @@ pub fn run() -> i32 {
         &mut context.config_mut().app.windows,
         startup_options.agent_host,
     );
-    // In portable mode every WebView (main and launcher) keeps its profile
-    // inside the portable tree so the root folder stays self-contained.
-    if let Some(data_root) = crate::portable::data_root() {
-        for window in context.config_mut().app.windows.iter_mut() {
-            window.data_directory = Some(data_root.join("webview").join(&window.label));
-        }
-    }
     let startup_exit = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
         startup_error::failure_exit_code(startup_options.agent_host, startup_error::FailureKind::Other),
     ));

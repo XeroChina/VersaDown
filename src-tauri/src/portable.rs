@@ -25,6 +25,24 @@ pub fn data_root() -> Option<PathBuf> {
     marker_root().map(|root| root.join("Data"))
 }
 
+/// Redirects the WebView2 user data folder (EBWebView) into the portable tree.
+///
+/// Tauri's `WindowConfig::data_directory` is dropped by `tauri-runtime` when it
+/// builds the webview attributes, so the only reliable lever is WebView2's own
+/// `WEBVIEW2_USER_DATA_FOLDER` override. It applies to the default web context
+/// (the manager and launcher windows); web views that set an explicit data
+/// directory, such as the cloud sign-in profiles, keep that directory.
+#[cfg(windows)]
+pub fn apply_webview_env() {
+    let Some(data_root) = data_root() else {
+        return;
+    };
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", data_root.join("webview"));
+}
+
+#[cfg(not(windows))]
+pub fn apply_webview_env() {}
+
 #[cfg(test)]
 mod tests {
     use super::{marker_root_for, data_root};
@@ -57,5 +75,18 @@ mod tests {
     fn missing_marker_keeps_the_default_profile() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(marker_root_for(&root.path().join("Program")), None);
+    }
+
+    #[test]
+    fn webview_override_targets_the_portable_data_root() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("portable"), "").unwrap();
+        let data_root = data_root_for_test(&root.path().join("Program")).unwrap();
+        assert!(data_root.ends_with("Data"));
+        assert!(data_root.join("webview").ends_with("Data/webview"));
+    }
+
+    fn data_root_for_test(exe_dir: &Path) -> Option<PathBuf> {
+        marker_root_for(exe_dir).map(|root| root.join("Data"))
     }
 }
