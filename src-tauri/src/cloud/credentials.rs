@@ -13,9 +13,6 @@ use std::{
 };
 use zeroize::Zeroize;
 
-#[cfg(any(windows, test))]
-use windows::MasterKeyStore;
-
 #[cfg(target_os = "macos")]
 #[path = "credentials_macos.rs"]
 mod macos;
@@ -108,6 +105,7 @@ mod secret_service {
 #[path = "credentials_windows.rs"]
 mod windows;
 
+#[path = "credentials_portable.rs"]
 mod credentials_portable;
 
 const SYSTEM_CREDENTIAL_SERVICE_PREFIX: &str = "com.versadown.desktop";

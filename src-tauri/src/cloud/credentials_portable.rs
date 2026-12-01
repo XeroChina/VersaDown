@@ -103,16 +103,16 @@ impl PortableVault {
 }
 
 #[cfg(windows)]
-pub(super) struct PortableMasterKeyStore<'a>(&'a PortableVault);
+pub(super) struct PortableMasterKeyStore<'a>(pub(super) &'a PortableVault);
 
 #[cfg(windows)]
-impl super::credentials_windows::MasterKeyStore for PortableMasterKeyStore<'_> {
+impl super::windows::MasterKeyStore for PortableMasterKeyStore<'_> {
     fn read(&self) -> Result<Option<Vec<u8>>, QuarkError> {
-        self.0.load(super::credentials_windows::MASTER_KEY_NAME)
+        self.0.load(super::windows::MASTER_KEY_NAME)
     }
 
     fn write(&self, key: &[u8]) -> Result<(), QuarkError> {
-        self.0.save(super::credentials_windows::MASTER_KEY_NAME, key)
+        self.0.save(super::windows::MASTER_KEY_NAME, key)
     }
 }
 

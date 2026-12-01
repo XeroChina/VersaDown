@@ -45,8 +45,11 @@ pub fn apply_webview_env() {}
 
 #[cfg(test)]
 mod tests {
-    use super::{marker_root_for, data_root};
-    use std::fs;
+    use super::marker_root_for;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
 
     #[test]
     fn marker_next_to_executable_activates_portable_mode() {
