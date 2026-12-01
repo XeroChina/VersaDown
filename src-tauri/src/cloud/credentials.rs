@@ -13,6 +13,9 @@ use std::{
 };
 use zeroize::Zeroize;
 
+#[cfg(windows)]
+use windows::MasterKeyStore;
+
 #[cfg(target_os = "macos")]
 #[path = "credentials_macos.rs"]
 mod macos;
