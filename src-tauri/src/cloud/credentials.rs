@@ -13,6 +13,9 @@ use std::{
 };
 use zeroize::Zeroize;
 
+#[cfg(any(windows, test))]
+use windows::MasterKeyStore;
+
 #[cfg(target_os = "macos")]
 #[path = "credentials_macos.rs"]
 mod macos;
@@ -105,6 +108,8 @@ mod secret_service {
 #[path = "credentials_windows.rs"]
 mod windows;
 
+mod credentials_portable;
+
 const SYSTEM_CREDENTIAL_SERVICE_PREFIX: &str = "com.versadown.desktop";
 const SHARE_PROTECTOR_SERVICE: &str = "com.versadown.desktop.share-storage";
 const SHARE_PROTECTOR_KEY: &str = "share-storage-key-v1";
@@ -145,6 +150,7 @@ impl CredentialStore for MemoryCredentialStore {
 pub struct SystemCredentialStore {
     root: PathBuf,
     service: String,
+    portable: Option<credentials_portable::PortableVault>,
     #[cfg(all(target_os = "macos", test))]
     test_key: Option<[u8; 32]>,
 }
@@ -274,7 +280,7 @@ impl SystemCredentialStore {
     }
     pub fn new(root: PathBuf) -> Result<Self, QuarkError> {
         std::fs::create_dir_all(&root).map_err(|_| QuarkError::Storage)?;
-        Ok(Self::unprepared(root))
+        Self::prepare(root)
     }
     /// Startup never aborts on a broken credential directory: the store is
     /// returned unusable and the flag tells the caller to report degradation.
@@ -284,6 +290,36 @@ impl SystemCredentialStore {
             Err(_) => (Self::unprepared(root), true),
         }
     }
+    fn prepare(root: PathBuf) -> Result<Self, QuarkError> {
+        let root_id = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
+        let service = format!("{SYSTEM_CREDENTIAL_SERVICE_PREFIX}.{}", &root_id[..24]);
+        #[cfg(not(target_os = "macos"))]
+        let portable = if crate::portable::data_root().is_some() {
+            let vault = credentials_portable::PortableVault::open(&root)?;
+            // Best-effort migration of an existing keyring master key so that
+            // already-encrypted cloud sessions keep decrypting after switching
+            // to the portable vault. Ignored when the keyring is locked or the
+            // entry is absent; such sessions then require a fresh login.
+            #[cfg(windows)]
+            if vault.load(windows::MASTER_KEY_NAME).ok().flatten().is_none() {
+                if let Ok(Some(key)) = windows::SystemMasterKey(&service).read() {
+                    let _ = vault.save(windows::MASTER_KEY_NAME, &key);
+                }
+            }
+            Some(vault)
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        let portable = None;
+        Ok(Self {
+            #[cfg(all(target_os = "macos", test))]
+            test_key: None,
+            root,
+            service,
+            portable,
+        })
+    }
     fn unprepared(root: PathBuf) -> Self {
         let root_id = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
         Self {
@@ -291,6 +327,7 @@ impl SystemCredentialStore {
             test_key: None,
             root,
             service: format!("{SYSTEM_CREDENTIAL_SERVICE_PREFIX}.{}", &root_id[..24]),
+            portable: None,
         }
     }
     #[cfg(target_os = "macos")]
@@ -322,6 +359,15 @@ impl CredentialStore for SystemCredentialStore {
         }
         #[cfg(windows)]
         if windows::handles(k) {
+            if let Some(vault) = &self.portable {
+                return windows::save(
+                    &self.root,
+                    &self.service,
+                    k,
+                    v,
+                    &credentials_portable::PortableMasterKeyStore(vault),
+                );
+            }
             return windows::save(
                 &self.root,
                 &self.service,
@@ -329,6 +375,12 @@ impl CredentialStore for SystemCredentialStore {
                 v,
                 &windows::SystemMasterKey(&self.service),
             );
+        }
+        if let Some(vault) = &self.portable {
+            if !credential_key_is_supported(k) {
+                return Err(QuarkError::Storage);
+            }
+            return vault.save(k, v);
         }
         #[cfg(target_os = "macos")]
         {
@@ -351,12 +403,26 @@ impl CredentialStore for SystemCredentialStore {
         }
         #[cfg(windows)]
         if windows::handles(k) {
+            if let Some(vault) = &self.portable {
+                return windows::load(
+                    &self.root,
+                    &self.service,
+                    k,
+                    &credentials_portable::PortableMasterKeyStore(vault),
+                );
+            }
             return windows::load(
                 &self.root,
                 &self.service,
                 k,
                 &windows::SystemMasterKey(&self.service),
             );
+        }
+        if let Some(vault) = &self.portable {
+            if !credential_key_is_supported(k) {
+                return Err(QuarkError::Storage);
+            }
+            return vault.load(k);
         }
         #[cfg(target_os = "macos")]
         {
@@ -384,6 +450,12 @@ impl CredentialStore for SystemCredentialStore {
         #[cfg(windows)]
         if windows::handles(k) {
             return windows::remove(&self.root, k);
+        }
+        if let Some(vault) = &self.portable {
+            if !credential_key_is_supported(k) {
+                return Err(QuarkError::Storage);
+            }
+            return vault.remove(k);
         }
         #[cfg(target_os = "macos")]
         {
@@ -435,6 +507,31 @@ fn share_protection_key(create: bool) -> Result<[u8; 32], QuarkError> {
 }
 
 fn read_share_protection_key(_create: bool) -> Result<[u8; 32], QuarkError> {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(data_root) = crate::portable::data_root() {
+        let vault =
+            credentials_portable::PortableVault::open(&data_root.join("credentials-share"))?;
+        match vault.load(SHARE_PROTECTOR_KEY)? {
+            Some(key) if key.len() == 32 => {
+                let mut result = [0_u8; 32];
+                result.copy_from_slice(&key);
+                return Ok(result);
+            }
+            Some(_) => return Err(QuarkError::Storage),
+            None => {
+                if !_create {
+                    return Err(QuarkError::Storage);
+                }
+                let mut key = vec![0_u8; 32];
+                OsRng.fill_bytes(&mut key);
+                vault.save(SHARE_PROTECTOR_KEY, &key)?;
+                let mut result = [0_u8; 32];
+                result.copy_from_slice(&key);
+                key.zeroize();
+                return Ok(result);
+            }
+        }
+    }
     let entry = share_protector_entry()?;
     let mut key = match entry.get_secret() {
         Ok(key) if key.len() == 32 => key,
