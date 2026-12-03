@@ -323,17 +323,29 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let keys = FakeKeyring::default();
         save(root.path(), "service", "xunlei", b"secret-value", &keys).unwrap();
-        assert!(load(root.path(), "other-service", "xunlei", &keys).is_err());
+        // Wrong service → stale row cleared, returns Ok(None)
+        assert!(load(root.path(), "other-service", "xunlei", &keys)
+            .unwrap()
+            .is_none());
+        // wrong_keys has a different master key → stale row cleared, returns Ok(None)
+        save(root.path(), "service", "xunlei", b"secret-value", &keys).unwrap();
         let wrong_keys = FakeKeyring::default();
         wrong_keys.write(&[5; 32]).unwrap();
-        assert!(load(root.path(), "service", "xunlei", &wrong_keys).is_err());
+        assert!(load(root.path(), "service", "xunlei", &wrong_keys)
+            .unwrap()
+            .is_none());
+        // Payload copied to another provider → authentication binds service+provider+key
+        save(root.path(), "service", "xunlei", b"secret-value", &keys).unwrap();
         let db = open(root.path(), true).unwrap();
         db.execute(
             "INSERT INTO sessions SELECT 'baidu', payload FROM sessions WHERE provider='xunlei'",
             [],
         )
         .unwrap();
-        assert!(load(root.path(), "service", "baidu", &keys).is_err());
+        assert!(load(root.path(), "service", "baidu", &keys)
+            .unwrap()
+            .is_none());
+        // Tampered payload → stale row cleared
         let mut payload: Vec<u8> = db
             .query_row(
                 "SELECT payload FROM sessions WHERE provider='xunlei'",
@@ -347,7 +359,9 @@ mod tests {
             [payload],
         )
         .unwrap();
-        assert!(load(root.path(), "service", "xunlei", &keys).is_err());
+        assert!(load(root.path(), "service", "xunlei", &keys)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -356,10 +370,18 @@ mod tests {
         let keys = FakeKeyring::default();
         save(root.path(), "service", "xunlei", b"previous-session", &keys).unwrap();
         let previous_key = keys.key.lock().unwrap().take();
-        assert!(load(root.path(), "service", "xunlei", &keys).is_err());
+        // Master key missing → stale row cleared, returns Ok(None)
+        assert!(load(root.path(), "service", "xunlei", &keys)
+            .unwrap()
+            .is_none());
+        // save still requires a master key to encrypt → Err
         assert!(save(root.path(), "service", "baidu", b"new-session", &keys).is_err());
+        // write count unchanged (the clear above is just SQL DELETE, no keyring write)
         assert_eq!(keys.writes.load(Ordering::SeqCst), 1);
         *keys.key.lock().unwrap() = previous_key;
+        // The xunlei row was already cleared when the master key was missing;
+        // re-save so we can verify read-after-write correctness.
+        save(root.path(), "service", "xunlei", b"previous-session", &keys).unwrap();
         assert_eq!(
             load(root.path(), "service", "xunlei", &keys)
                 .unwrap()
