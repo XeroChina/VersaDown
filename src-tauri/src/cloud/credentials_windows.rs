@@ -156,22 +156,40 @@ pub(super) fn load(
     let Some(payload) = payload else {
         return Ok(None);
     };
-    let key = read_key(keys)?.ok_or(QuarkError::Storage)?;
+    let key = match read_key(keys)? {
+        Some(key) => key,
+        None => {
+            // No master key available – this payload can never be recovered.
+            // Drop it so the caller treats the provider as signed out rather
+            // than failing every startup indefinitely.
+            let _ = remove(root, provider);
+            return Ok(None);
+        }
+    };
     if payload.len() < 24 + 16 {
         return Err(QuarkError::Storage);
     }
     let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| QuarkError::Storage)?;
     let nonce = XNonce::try_from(&payload[..24]).map_err(|_| QuarkError::Storage)?;
-    cipher
-        .decrypt(
-            &nonce,
-            Payload {
-                msg: &payload[24..],
-                aad: aad(service, provider).as_bytes(),
-            },
-        )
-        .map(Some)
-        .map_err(|_| QuarkError::Storage)
+    match cipher.decrypt(
+        &nonce,
+        Payload {
+            msg: &payload[24..],
+            aad: aad(service, provider).as_bytes(),
+        },
+    ) {
+        Ok(plaintext) => Ok(Some(plaintext)),
+        Err(_) => {
+            // Stale ciphertext (wrong master key, migrated vault, copied DB
+            // from another profile, or tampered with). Drop the row so the
+            // provider re-auths instead of poisoning every startup.
+            eprintln!(
+                "[credentials] session decrypt failed for provider={provider}; clearing stale row"
+            );
+            let _ = remove(root, provider);
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn remove(root: &Path, provider: &str) -> Result<(), QuarkError> {

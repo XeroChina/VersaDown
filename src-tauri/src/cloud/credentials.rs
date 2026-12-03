@@ -295,7 +295,7 @@ impl SystemCredentialStore {
         let root_id = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
         let service = format!("{SYSTEM_CREDENTIAL_SERVICE_PREFIX}.{}", &root_id[..24]);
         #[cfg(not(target_os = "macos"))]
-        let portable = if crate::portable::data_root().is_some() {
+        let portable = if let Some(_data_root) = crate::portable::data_root() {
             let vault = credentials_portable::PortableVault::open(&root)?;
             // Best-effort migration of an existing keyring master key so that
             // already-encrypted cloud sessions keep decrypting after switching
