@@ -368,25 +368,38 @@ mod tests {
     fn a_missing_master_key_never_replaces_existing_encrypted_sessions() {
         let root = tempfile::tempdir().unwrap();
         let keys = FakeKeyring::default();
-        save(root.path(), "service", "xunlei", b"previous-session", &keys).unwrap();
+        // Two providers sharing the same master key so we can observe that
+        // clearing one stale row never silently produces a replacement key
+        // while another protected row still exists.
+        save(root.path(), "service", "xunlei", b"xunlei-session", &keys).unwrap();
+        save(root.path(), "service", "baidu", b"baidu-session", &keys).unwrap();
         let previous_key = keys.key.lock().unwrap().take();
-        // Master key missing → stale row cleared, returns Ok(None)
+        // load xunlei with no master key → stale row cleared, returns Ok(None)
         assert!(load(root.path(), "service", "xunlei", &keys)
             .unwrap()
             .is_none());
-        // save still requires a master key to encrypt → Err
-        assert!(save(root.path(), "service", "baidu", b"new-session", &keys).is_err());
-        // write count unchanged (the clear above is just SQL DELETE, no keyring write)
+        // baidu row is still in sessions so save must not auto-generate a key
+        assert!(save(root.path(), "service", "quark", b"quark-session", &keys).is_err());
+        // And baidu row still cannot be decrypted without the master key
+        assert!(load(root.path(), "service", "baidu", &keys)
+            .unwrap()
+            .is_none());
+        // write count unchanged (no write on clear or failed save)
         assert_eq!(keys.writes.load(Ordering::SeqCst), 1);
         *keys.key.lock().unwrap() = previous_key;
-        // The xunlei row was already cleared when the master key was missing;
-        // re-save so we can verify read-after-write correctness.
-        save(root.path(), "service", "xunlei", b"previous-session", &keys).unwrap();
+        // baidu row survived; re-save the others after restoration
+        save(root.path(), "service", "xunlei", b"xunlei-session", &keys).unwrap();
+        assert_eq!(
+            load(root.path(), "service", "baidu", &keys)
+                .unwrap()
+                .unwrap(),
+            b"baidu-session"
+        );
         assert_eq!(
             load(root.path(), "service", "xunlei", &keys)
                 .unwrap()
                 .unwrap(),
-            b"previous-session"
+            b"xunlei-session"
         );
     }
 
