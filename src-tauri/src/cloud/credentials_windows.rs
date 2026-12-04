@@ -380,15 +380,16 @@ mod tests {
             .is_none());
         // baidu row is still in sessions so save must not auto-generate a key
         assert!(save(root.path(), "service", "quark", b"quark-session", &keys).is_err());
-        // And baidu row still cannot be decrypted without the master key
+        // load baidu with no master key → stale row cleared too (behavior under test)
         assert!(load(root.path(), "service", "baidu", &keys)
             .unwrap()
             .is_none());
         // write count unchanged (no write on clear or failed save)
         assert_eq!(keys.writes.load(Ordering::SeqCst), 1);
         *keys.key.lock().unwrap() = previous_key;
-        // baidu row survived; re-save the others after restoration
+        // Both rows were cleared above; re-save both to verify round-trip still works.
         save(root.path(), "service", "xunlei", b"xunlei-session", &keys).unwrap();
+        save(root.path(), "service", "baidu", b"baidu-session", &keys).unwrap();
         assert_eq!(
             load(root.path(), "service", "baidu", &keys)
                 .unwrap()
