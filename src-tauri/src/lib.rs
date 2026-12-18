@@ -54,12 +54,16 @@ mod portable;
 mod privacy;
 mod processing;
 mod store;
+mod task_paths;
 mod startup;
 mod startup_error;
+mod tray_icon;
 mod update;
 mod web_video;
 mod webview_memory;
 mod window_icon;
+#[cfg(windows)]
+mod window_frame_windows;
 #[cfg(windows)]
 mod window_interaction;
 mod window_lifecycle;
@@ -100,7 +104,7 @@ pub use parser::{
 };
 pub use policy::{validate_processing, PolicyError, ProcessAction, ProcessStep};
 pub use processing::{plan_processing, ProcessingHint, Resource};
-pub use store::{StoreError, TaskStore};
+pub use store::{BtFileIntent, StoreError, TaskStore};
 pub use window_lifecycle::{
     manager_close_disposition, should_prevent_implicit_exit, ApplicationLifecycle,
     ManagerCloseDisposition,
@@ -422,6 +426,7 @@ pub fn run() -> i32 {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
             // Also available when an Agent host creates its desktop UI later.
+            cloud::diagnostics::init(&data_dir);
             app.manage(native_menu_labels::NativeMenuLabelStore::open(&data_dir));
             if let Err(error) = aria2::migrate_legacy_ed2k_discovery_state(&data_dir) {
                 eprintln!("Unable to migrate legacy eD2K discovery state: {error}");
@@ -531,6 +536,8 @@ pub fn run() -> i32 {
             settings.aria2.validate().map_err(std::io::Error::other)?;
             std::fs::write(&settings_path, serde_json::to_vec_pretty(&settings)?)?;
             let cloud_upload_limit = settings.cloud_upload_limit;
+            // The engine needs a stable startup directory. A remembered removable
+            // destination is applied per task, and must not prevent app startup.
             let destination = std::path::PathBuf::from(&settings.download_directory);
             std::fs::create_dir_all(&destination)?;
             let launch_config = Aria2LaunchConfig {
@@ -743,11 +750,13 @@ pub fn run() -> i32 {
             commands::purge_recycled_tasks,
             commands::delete_tasks,
             commands::select_files,
+            commands::control_download_files,
             commands::cancel_download_file,
             commands::get_download_engine_state,
             commands::retry_download_engine,
             commands::get_download_global_stat,
             commands::get_settings,
+            commands::get_xunlei_engine_status,
             commands::get_privacy_task_visibility,
             commands::configure_privacy_download,
             commands::unlock_privacy_tasks,
@@ -870,6 +879,11 @@ pub fn run_xunlei_native_worker() -> Result<(), ()> {
 #[cfg(not(target_os = "linux"))]
 pub fn run_xunlei_native_worker() -> Result<(), ()> {
     Err(())
+}
+
+#[cfg(windows)]
+pub fn run_windows_xunlei_engine_probe() -> i32 {
+    xunlei_native::windows_probe::run_from_args()
 }
 
 #[cfg(test)]

@@ -23,6 +23,12 @@ mod agent_permissions;
 mod agent_interactions;
 #[path = "store/mega_integrity.rs"]
 mod mega_integrity;
+#[path = "store/task_paths.rs"]
+mod task_paths;
+#[path = "store/bt_files.rs"]
+mod bt_files;
+pub use bt_files::BtFileIntent;
+pub(crate) use task_paths::TaskPathContext;
 pub(crate) use mega_integrity::{is_mega_integrity_failure, is_mega_integrity_pending};
 
 use crate::network_proxy::TaskNetwork;
@@ -445,6 +451,8 @@ impl TaskStore {
             options_json TEXT NOT NULL,
             dispatched INTEGER NOT NULL DEFAULT 0
         );")?;
+        task_paths::create_tables(&connection)?;
+        bt_files::create_tables(&connection)?;
         agent_resources::create_tables(&connection)?;
         agent_cloud::create_tables(&connection)?;
         agent_permissions::create_tables(&connection)?;
@@ -1824,6 +1832,24 @@ impl TaskStore {
         find_with_connection(&connection, id)
     }
 
+    /// The engine rejects a second torrent with the same hash. Retire the
+    /// removed metadata lookup before submitting its cached torrent.
+    pub(crate) fn retire_magnet_lookup(&self, id: Uuid, gid: &str) -> Result<(), StoreError> {
+        let mut connection = self.connection.lock().map_err(|_| StoreError::Poisoned)?;
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE tasks SET aria_gid=NULL, metadata_gid=NULL, followed_by_gid=NULL, updated_at=?3
+             WHERE id=?1 AND aria_gid=?2 AND metadata_gid=?2 AND status='awaiting_user' AND selection_confirmed=0",
+            params![id.to_string(), gid, current_timestamp()],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::NotFound(id));
+        }
+        remember_deleted_engine_gids(&transaction, [gid.to_owned()])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// An acknowledged BT confirmation is application intent, independent of the
     /// last successful aria2 transfer snapshot and durable across service restarts.
     pub fn confirm_selection(&self, id: Uuid) -> Result<(), StoreError> {
@@ -1894,6 +1920,12 @@ impl TaskStore {
             None
         } else if snapshot.status == TaskStatus::Completed {
             current.completed_at.or(Some(current_timestamp()))
+        } else if matches!(snapshot.kind.as_str(), "magnet" | "torrent")
+            && !matches!(snapshot.status, TaskStatus::Cancelled | TaskStatus::Recycled)
+            && transaction.query_row("SELECT EXISTS(SELECT 1 FROM bt_file_intents WHERE task_id=?1)",
+                [snapshot.id.to_string()], |row| row.get::<_,bool>(0))?
+        {
+            None
         } else {
             current.completed_at
         };

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BaseDirectory } from '@tauri-apps/api/path';
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, Channel: class { onmessage = (_message: unknown) => {}; } }));
@@ -6,13 +7,30 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, Channel: class {
 beforeEach(() => {
   Object.defineProperty(window, '__TAURI_INTERNALS__', {
     configurable: true,
-    value: {}
+    value: { invoke: native.invoke }
   });
   vi.clearAllMocks();
 });
 
 afterEach(() => {
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+});
+
+it('uses the native directory resolver and retains locations when another directory is unavailable', async () => {
+  const { listStandardDownloadDirectories } = await import('./api');
+  native.invoke.mockResolvedValueOnce('D:\\Downloads')
+    .mockRejectedValueOnce(new Error('Documents unavailable'))
+    .mockResolvedValueOnce('C:\\Users\\test\\Desktop');
+
+  await expect(listStandardDownloadDirectories()).resolves.toEqual([
+    { kind: 'downloads', path: 'D:\\Downloads' },
+    { kind: 'desktop', path: 'C:\\Users\\test\\Desktop' },
+  ]);
+  expect(native.invoke.mock.calls.map(([command, args]) => [command, args])).toEqual([
+    ['plugin:path|resolve_directory', { directory: BaseDirectory.Download }],
+    ['plugin:path|resolve_directory', { directory: BaseDirectory.Document }],
+    ['plugin:path|resolve_directory', { directory: BaseDirectory.Desktop }],
+  ]);
 });
 
 it('translates resource recovery errors without exposing unknown backend details', async () => {
@@ -22,6 +40,29 @@ it('translates resource recovery errors without exposing unknown backend details
   await expect(runTaskAction('resource-task', 'resume')).rejects.toThrow(t('agent.error.CLI_RECOVERY_REQUIRED'));
   native.invoke.mockRejectedValueOnce('agent.error.secret-provider-diagnostic');
   await expect(runTaskAction('resource-task', 'pause')).rejects.toThrow(t('agent.error.ACTION_FAILED'));
+});
+
+it('controls a BT file scope atomically and retains its authoritative task projection', async () => {
+  const { controlDownloadFiles } = await import('./api');
+  const task = { id: 'bt', kind: 'magnet', status: 'paused', files: [{ index: 2, intent: 'paused', resource_relative_path: 'sub/file.bin', path: '/Downloads/Root/sub/file.bin' }] };
+  native.invoke.mockResolvedValueOnce(task);
+  await expect(controlDownloadFiles('bt', [2], 'pause')).resolves.toEqual({ task });
+  expect(native.invoke).toHaveBeenLastCalledWith('control_download_files', { taskId: 'bt', indices: [2], action: 'pause' });
+  native.invoke.mockRejectedValueOnce('download.error.btDirectoryUnavailable');
+  await expect(controlDownloadFiles('bt', [2], 'resume')).rejects.toThrow('原来的保存目录');
+});
+
+it('opens BT files using only their real parent and indices', async () => {
+  const { openTaskFile, openTaskDirectory, playTaskVideos } = await import('./api');
+  native.invoke.mockResolvedValue(undefined);
+  await openTaskFile('bt', [2]);
+  expect(native.invoke).toHaveBeenLastCalledWith('open_task_file', { taskId: 'bt', fileIndices: [2] });
+  await playTaskVideos('bt', [3, 4]);
+  expect(native.invoke).toHaveBeenLastCalledWith('play_task_videos', { taskId: 'bt', fileIndices: [3, 4] });
+  await openTaskDirectory('bt', [2, 3]);
+  expect(native.invoke).toHaveBeenLastCalledWith('open_task_directory', { taskId: 'bt', fileIndices: [2, 3] });
+  native.invoke.mockRejectedValueOnce('download.error.fileIncomplete');
+  await expect(openTaskFile('bt', [2])).rejects.toThrow('尚未下载完成');
 });
 
 it('uses the dedicated Agent authorization command and translates safe backend errors', async () => {
@@ -59,6 +100,42 @@ it('localizes cookie validation and access errors from native video commands', a
   await expect(updateSettings({ ...defaultSettings, videoCookieFile: 'missing.txt' })).rejects.toThrow('Cookie 文件无法读取或不是 Netscape cookies.txt 格式');
   native.invoke.mockRejectedValueOnce('video.error.cookies');
   await expect(parseDownload('https://example.test/video', undefined, true, true)).rejects.toThrow('网站需要有效的访问 Cookie');
+});
+
+it('bounds WeChat inspection and releases previews that arrive after timeout', async () => {
+  const { parseDownload } = await import('./api');
+  let finish!: (value: unknown) => void;
+  native.invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  native.invoke.mockResolvedValueOnce(undefined);
+  vi.useFakeTimers();
+  try {
+    const result = parseDownload('https://mp.weixin.qq.com/s/article', undefined, true, true).catch(error => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await result).toEqual(new Error('文章响应超时，请重试，或在浏览器打开文章确认能否播放。'));
+    finish({ kind: 'web_video', videos: [{ previewId: 'late-article' }] });
+    await Promise.resolve();
+    expect(native.invoke).toHaveBeenLastCalledWith('discard_video_preview', { previewId: 'late-article' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('localizes native WeChat failures and clears the inspection deadline', async () => {
+  const { parseDownload } = await import('./api');
+  native.invoke.mockRejectedValueOnce('video.error.wechatVerification');
+  vi.useFakeTimers();
+  try {
+    await expect(parseDownload('https://mp.weixin.qq.com/s/article', undefined, true, true)).rejects.toThrow('微信要求浏览器验证');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects non-article URLs in the browser recovery action', async () => {
+  const { openWechatArticle } = await import('./api');
+  await expect(openWechatArticle('https://mp.weixin.qq.com.evil.test/s/article')).rejects.toThrow();
+  expect(native.invoke).not.toHaveBeenCalled();
 });
 
 it('classifies ED2K, FTP, HLS and DASH in the browser fallback', async () => {
@@ -439,4 +516,24 @@ it('does not fabricate a connection configuration outside the desktop runtime', 
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   await expect(getAgentConnectionInfo('en')).rejects.toThrow('桌面程序');
   expect(native.invoke).not.toHaveBeenCalled();
+});
+
+it('returns structured provider authorization requirements without treating them as download tasks', async () => {
+  const { parseDownload } = await import('./api');
+  native.invoke.mockResolvedValueOnce({ kind: 'authorization_required', provider: 'quark', reason: 'credentials_expired' });
+  await expect(parseDownload('https://pan.quark.cn/s/example', undefined, true)).resolves.toEqual({
+    shareAuthorizationRequired: { provider: 'quark', reason: 'credentials_expired' },
+  });
+});
+
+it('queries the native Xunlei capability status and persists the disabled preference', async () => {
+  const { defaultSettings, getXunleiEngineStatus, updateSettings } = await import('./api');
+  const status = { detected: true, available: true, version: '9.0.0' };
+  native.invoke.mockResolvedValueOnce(status);
+  await expect(getXunleiEngineStatus()).resolves.toEqual(status);
+  expect(native.invoke).toHaveBeenLastCalledWith('get_xunlei_engine_status');
+  const settings = { ...defaultSettings, xunleiNativeEnabled: false };
+  native.invoke.mockResolvedValueOnce(settings);
+  await expect(updateSettings(settings)).resolves.toEqual(settings);
+  expect(native.invoke).toHaveBeenLastCalledWith('update_settings', { settings });
 });

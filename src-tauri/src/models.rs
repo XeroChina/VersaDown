@@ -141,11 +141,15 @@ pub enum LauncherVisibility {
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub download_directory: String,
+    pub last_download_directory: String,
+    pub use_last_download_directory: bool,
     pub launcher_visibility: LauncherVisibility,
     pub proxy: ProxySettings,
     /// Optional, explicitly selected Netscape cookie file for webpage videos.
     pub video_cookie_file: String,
     pub aria2: Aria2Settings,
+    /// Prefer an installed Thunder engine for new Xunlei cloud downloads.
+    pub xunlei_native_enabled: bool,
     pub ai: AiSettings,
     pub magnet_metadata: MagnetMetadataSettings,
     /// Bytes per second; zero leaves cloud uploads unrestricted.
@@ -177,14 +181,28 @@ const fn default_associate_download_links() -> bool {
     true
 }
 
+impl AppSettings {
+    /// Shared default for GUI, cloud and Agent submissions. Explicit task paths win.
+    pub fn effective_download_directory(&self) -> &str {
+        if self.use_last_download_directory && !self.last_download_directory.trim().is_empty() {
+            self.last_download_directory.trim()
+        } else {
+            self.download_directory.trim()
+        }
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             download_directory: String::new(),
+            last_download_directory: String::new(),
+            use_last_download_directory: false,
             launcher_visibility: LauncherVisibility::default(),
             proxy: ProxySettings::default(),
             video_cookie_file: String::new(),
             aria2: Aria2Settings::default(),
+            xunlei_native_enabled: true,
             ai: AiSettings::default(),
             magnet_metadata: MagnetMetadataSettings::default(),
             cloud_upload_limit: 0,
@@ -417,6 +435,22 @@ pub struct CloudDirectoryGroup {
 
 /// A task as rendered in the queue. Cloud-directory roots and intermediate
 /// folders are synthetic entries; ordinary downloads remain flat entries.
+/// UI projection keeps the authoritative output path and resource hierarchy
+/// separate. New per-file UI state belongs here, not in the engine snapshot.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QueueFilePayload {
+    #[serde(flatten)]
+    pub file: TransferFile,
+    pub resource_relative_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<crate::BtFileIntent>,
+}
+
+impl std::ops::Deref for QueueFilePayload {
+    type Target = TransferFile;
+    fn deref(&self) -> &Self::Target { &self.file }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QueueTaskPayload {
     pub id: String,
@@ -457,7 +491,9 @@ pub struct QueueTaskPayload {
     pub post_processing_note: Option<String>,
     #[serde(default)]
     pub network: crate::network_proxy::TaskNetwork,
-    pub files: Vec<TransferFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_directory: Option<String>,
+    pub files: Vec<QueueFilePayload>,
     pub cleanup_pending: bool,
     #[serde(default)]
     pub children: Vec<QueueTaskPayload>,
@@ -539,6 +575,39 @@ impl NewCloudDirectoryGroupItem {
 #[cfg(test)]
 mod tests {
     use super::{AppSettings, Aria2Settings};
+
+    #[test]
+    fn download_directory_policy_round_trips_without_overwriting_fixed_default() {
+        let settings = AppSettings {
+            download_directory: "/fixed".into(),
+            last_download_directory: "/last".into(),
+            use_last_download_directory: true,
+            ..Default::default()
+        };
+        let decoded: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(decoded.download_directory, "/fixed");
+        assert_eq!(decoded.effective_download_directory(), "/last");
+        assert_eq!(
+            AppSettings { use_last_download_directory: false, ..decoded.clone() }
+                .effective_download_directory(),
+            "/fixed"
+        );
+        assert_eq!(
+            AppSettings { last_download_directory: String::new(), ..decoded }
+                .effective_download_directory(),
+            "/fixed"
+        );
+    }
+
+    #[test]
+    fn xunlei_native_preference_defaults_on_and_persists_opt_out() {
+        let defaults: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(defaults.xunlei_native_enabled);
+        let settings: AppSettings = serde_json::from_str(r#"{"xunleiNativeEnabled":false}"#).unwrap();
+        assert!(!settings.xunlei_native_enabled);
+        assert_eq!(serde_json::to_value(settings).unwrap()["xunleiNativeEnabled"], false);
+    }
 
     #[test]
     fn aria2_defaults_include_twenty_concurrent_tasks_and_four_connections() {
